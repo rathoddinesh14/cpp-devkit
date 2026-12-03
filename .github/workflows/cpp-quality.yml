@@ -136,6 +136,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-tidy-${{ inputs.clang_version }} \
+            clang-tools-${{ inputs.clang_version }} \
             cmake ninja-build build-essential
 
       - name: Use central default config when no local override exists
@@ -167,13 +168,31 @@ jobs:
 
       - name: Run clang-tidy
         run: |
-          mapfile -t files < <(
-            git ls-files '*.cpp' '*.cc' '*.cxx' |
-            grep -vE '(^|/)(third_party|external|_deps|build)(/|$)' || true
-          )
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No tracked C++ translation units found; skipping."
+          database="${{ inputs.build_dir }}-tidy/compile_commands.json"
+          if ! count=$(python3 - "$database" <<'PY'
+          import json
+          import sys
+
+          try:
+              with open(sys.argv[1], encoding="utf-8") as compilation_database:
+                  entries = json.load(compilation_database)
+          except (OSError, json.JSONDecodeError) as error:
+              print(f"Invalid compilation database: {error}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(entries, list):
+              print("Compilation database must contain a JSON array.", file=sys.stderr)
+              sys.exit(1)
+
+          print(len(entries))
+          PY
+          ); then
+            echo "::error::Could not read compilation database at ${database}."
+            exit 1
+          fi
+          if [ "$count" -eq 0 ]; then
+            echo "Compilation database at ${database} contains no translation units; skipping clang-tidy."
             exit 0
           fi
-          clang-tidy-${{ inputs.clang_version }} \
-            -p "${{ inputs.build_dir }}-tidy" "${files[@]}" --quiet
+          run-clang-tidy-${{ inputs.clang_version }} \
+            -p "${{ inputs.build_dir }}-tidy" -quiet
